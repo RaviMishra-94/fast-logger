@@ -104,7 +104,31 @@ Automatically redact passwords, API keys, and tokens from your logs:
 logger = FastLogger("secure", mask_secrets=True)
 logger.info("Connecting with password='super_secret_password'")
 # Output: Connecting with password='********'
+
+logger.info("token=%s", tok)                       # token=********
+logger.info("GET /orders?api_key=abc123&qty=1")    # api_key=********&qty=1
+logger.bind(access_token=tok).info("placed order") # access_token=********
 ```
+
+Masking runs as a logging filter after the message is rendered, so it covers `%s` args,
+`extra=`/`bind()` fields, tracebacks, JSON output, async mode and session recordings.
+
+For credentials you know up front (e.g. broker API keys), register the exact values —
+they are redacted wherever they appear, whatever surrounds them:
+
+```python
+logger = FastLogger(
+    "trading",
+    mask_secrets=True,
+    secrets=[API_KEY, API_SECRET],        # exact values, always redacted
+    secret_keys=["client_code", "pin"],   # extra sensitive key names
+    secret_patterns=[r"ACCT-\d{6}"],       # extra regexes
+)
+logger.add_secret(access_token)           # e.g. after a daily login
+```
+
+> Heuristic masking is best-effort. Registering exact values with `secrets=` /
+> `add_secret()` is the reliable guard for known credentials.
 
 ---
 
@@ -469,6 +493,9 @@ Generate a starter config with `fastlogger init`.
 | `color_output` | `bool` | `True` | ANSI colors in terminal |
 | `async_safe` | `bool` | `False` | Thread-safe QueueHandler |
 | `mask_secrets` | `bool` | `False` | Auto-redact sensitive data |
+| `secrets` | `list` | `None` | Exact secret values to always redact |
+| `secret_keys` | `list` | `None` | Extra sensitive key names |
+| `secret_patterns` | `list` | `None` | Extra regexes to redact |
 | `compress_backups` | `bool` | `False` | Gzip rotated log files |
 | `theme` | `str` | `"default"` | Color theme name |
 | `pretty_exceptions` | `bool` | `True` | Rich traceback formatting |

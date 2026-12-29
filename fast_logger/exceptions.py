@@ -267,13 +267,22 @@ def _ide_link(filename: str, lineno: int) -> str:
 def format_rich_traceback(
     exc: BaseException,
     include_locals: bool = True,
+    masker: Optional[Any] = None,
 ) -> str:
     """
     Format a Rust-style rich traceback with:
     - File + line IDE hyperlinks
     - Local variables at the point of failure
     - Heuristic cause suggestions
+
+    If ``masker`` (a :class:`fast_logger.masking.SecretMasker`) is given, the
+    exception message, source lines and local variable values are redacted
+    *before* rendering, so secrets split across table columns cannot leak.
     """
+
+    def _m(text: str) -> str:
+        return masker.mask_text(text) if masker is not None else text
+
     try:
         from rich.console import Console
         from rich.panel import Panel
@@ -283,7 +292,7 @@ def format_rich_traceback(
 
         tb = traceback.extract_tb(exc.__traceback__)
         exc_type = type(exc).__name__
-        exc_msg = str(exc)
+        exc_msg = _m(str(exc))
 
         console = Console(file=io.StringIO(), highlight=False, width=88)
 
@@ -311,7 +320,9 @@ def format_rich_traceback(
                     f"[cyan]{frame.name}()[/cyan]",
                 )
                 if frame.line:
-                    frame_table.add_row("", f"  [white]{frame.line.strip()}[/white]")
+                    frame_table.add_row(
+                        "", f"  [white]{_m(frame.line.strip())}[/white]"
+                    )
 
             console.print(
                 Panel(
@@ -338,7 +349,10 @@ def format_rich_traceback(
                     if name.startswith("_"):
                         continue
                     try:
-                        val_repr = repr(val)
+                        if masker is not None and masker.is_sensitive_key(name):
+                            val_repr = "********"
+                        else:
+                            val_repr = _m(repr(val))
                         if len(val_repr) > 80:
                             val_repr = val_repr[:77] + "..."
                     except Exception:
@@ -391,11 +405,11 @@ def format_rich_traceback(
 
     except ImportError:
         # Fallback: plain text
-        lines = [f"\n{'='*60}", f"  {type(exc).__name__}: {exc}", "=" * 60]
+        lines = [f"\n{'='*60}", f"  {type(exc).__name__}: {_m(str(exc))}", "=" * 60]
         for frame in traceback.extract_tb(exc.__traceback__):
             lines.append(f"  File {frame.filename}:{frame.lineno} in {frame.name}()")
             if frame.line:
-                lines.append(f"    {frame.line.strip()}")
+                lines.append(f"    {_m(frame.line.strip())}")
         suggestions = get_suggestions(exc)
         if suggestions:
             lines.append("\nLikely Causes:")

@@ -21,7 +21,7 @@ from functools import wraps
 from logging.handlers import QueueHandler, QueueListener, RotatingFileHandler
 from pathlib import Path
 from queue import Queue
-from typing import Any, Callable, Optional, Union, Generator
+from typing import Any, Callable, Generator, Iterable, Optional, Union
 
 try:
     from rich.console import Console
@@ -34,7 +34,7 @@ except ImportError:
     RICH_AVAILABLE = False
 
 from .formatters import format_sql, format_json, format_http
-from .masking import mask_secrets_in_string
+from .masking import SecretMasker, SecretMaskingFilter, get_masking_filter
 from .sysinfo import get_system_info
 
 try:
@@ -100,6 +100,8 @@ class JsonFormatter(logging.Formatter):
 
         if record.exc_info:
             payload["exc_info"] = self.formatException(record.exc_info)
+        elif record.exc_text:
+            payload["exc_info"] = record.exc_text
 
         if record.stack_info:
             payload["stack_info"] = self.formatStack(record.stack_info)
@@ -129,6 +131,7 @@ class JsonFormatter(logging.Formatter):
                 "stack_info",
                 "message",
                 "taskName",
+                "_fl_masked",
             }:
                 try:
                     json.dumps(value)  # only include JSON-serialisable extras
@@ -169,6 +172,9 @@ class FastLogger:
         async_safe: bool = False,
         # --- new in 0.3.0 ---
         mask_secrets: bool = False,
+        secrets: Optional[Iterable[Any]] = None,
+        secret_keys: Optional[Iterable[str]] = None,
+        secret_patterns: Optional[Iterable[str]] = None,
         # --- new in 0.4.0 / 0.5.0 ---
         compress_backups: bool = False,
         pretty_exceptions: bool = True,
@@ -198,7 +204,9 @@ class FastLogger:
         self.theme = get_theme(theme)
 
         if self.pretty_exceptions and RICH_AVAILABLE:
-            install_rich_traceback(show_locals=True)
+            # Never dump local variables of uncaught exceptions when the user
+            # asked for secret masking: they go straight to stderr unfiltered.
+            install_rich_traceback(show_locals=not self.mask_secrets)
 
         self._bound_kwargs = _bound_kwargs or {}
 
@@ -213,9 +221,24 @@ class FastLogger:
         self._queue: Optional[Queue[Any]] = None
         self._listener: Optional[QueueListener] = _listener
 
+        self._mask_filter: Optional[SecretMaskingFilter] = None
         if _existing_logger:
             self._logger = _existing_logger
+            self._mask_filter = get_masking_filter(_existing_logger)
+            if self._mask_filter is not None:
+                if secrets:
+                    self._mask_filter.masker.add_secrets(*secrets)
+                if secret_keys:
+                    self._mask_filter.masker.add_secret_keys(*secret_keys)
         else:
+            if self.mask_secrets:
+                self._mask_filter = SecretMaskingFilter(
+                    SecretMasker(
+                        secrets=secrets,
+                        secret_keys=secret_keys,
+                        secret_patterns=secret_patterns,
+                    )
+                )
             self._setup_logger()
 
         # If Rich is available and we're writing to a TTY console in color mode,
@@ -312,6 +335,16 @@ class FastLogger:
         self._logger.setLevel(self.level)
         self._logger.propagate = False
 
+        # Replace any masking filter left over from a previous instance with
+        # the same name, then install ours at the logger level so it covers
+        # every handler, including ones the user adds later.
+        for old in [
+            f for f in self._logger.filters if isinstance(f, SecretMaskingFilter)
+        ]:
+            self._logger.removeFilter(old)
+        if self._mask_filter is not None:
+            self._logger.addFilter(self._mask_filter)
+
         real_handlers: list[logging.Handler] = []
 
         log_dir = self._get_log_directory()
@@ -347,10 +380,18 @@ class FastLogger:
             console_handler.setFormatter(self._make_formatter(color=True))
             real_handlers.append(console_handler)
 
+        # Also mask on the handlers themselves so records propagated from
+        # child loggers (e.g. logging.getLogger(f"{name}.sub")) are covered.
+        if self._mask_filter is not None:
+            for handler in real_handlers:
+                handler.addFilter(self._mask_filter)
+
         if self.async_safe:
             self._queue = Queue(maxsize=-1)  # unbounded
             queue_handler = QueueHandler(self._queue)
             queue_handler.setLevel(self.level)
+            if self._mask_filter is not None:
+                queue_handler.addFilter(self._mask_filter)
             self._logger.addHandler(queue_handler)
 
             self._listener = QueueListener(
@@ -367,7 +408,7 @@ class FastLogger:
         if not self._logger:
             return
 
-        extra = kwargs.pop("extra", {})
+        extra = dict(kwargs.pop("extra", None) or {})
         if self._bound_kwargs:
             extra.update(self._bound_kwargs)
 
@@ -377,6 +418,8 @@ class FastLogger:
                 extra["correlation_id"] = req_id
 
         if extra:
+            if self._mask_filter is not None:
+                extra = self._mask_filter.masker.mask_mapping(extra)
             kwargs["extra"] = extra
 
             # If not using JSON format, we append bound context below the message
@@ -387,10 +430,18 @@ class FastLogger:
                 else:
                     message = f"{context_str}\n"
 
-        if self.mask_secrets:
-            message = mask_secrets_in_string(message)
-
+        # Secret masking happens in SecretMaskingFilter, *after* ``args`` are
+        # merged into the message and covering tracebacks and extras.
         getattr(self._logger, level_method)(message, *args, **kwargs)
+
+    def add_secret(self, *values: Any) -> None:
+        """
+        Register exact secret values (API keys, access tokens, ...) that must
+        never appear in log output. Requires ``mask_secrets=True``.
+        """
+        if self._mask_filter is None:
+            raise RuntimeError("add_secret() requires mask_secrets=True")
+        self._mask_filter.masker.add_secrets(*values)
 
     # ------------------------------------------------------------------
     # Public API
@@ -664,7 +715,11 @@ class FastLogger:
         except Exception as e:
             from .exceptions import format_rich_traceback
 
-            tb_str = format_rich_traceback(e, include_locals=True)
+            tb_str = format_rich_traceback(
+                e,
+                include_locals=True,
+                masker=self._mask_filter.masker if self._mask_filter else None,
+            )
             self._log("error", f"{message}\n{tb_str}")
             if reraise:
                 raise

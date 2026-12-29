@@ -2,6 +2,29 @@
 
 All notable changes to this project will be documented in this file.
 
+## [1.0.1] - 2026-12-29
+
+### Fixed — secret masking (security)
+`mask_secrets=True` previously only regex-scanned the raw message template, so many
+common forms leaked. All of the following are now redacted:
+- Unquoted values: `api_key=abc`, `password: abc`, `access_token=abc`, `?api_key=abc&...`
+- More key names: `api_secret`, `client_secret`, `private_key`, `refresh_token`,
+  `X-API-KEY`, `X-MBX-APIKEY`, `X-PrivateKey`, `signature`, `totp`, ... (any key ending in a sensitive word)
+- `Authorization: token key:secret` / `Basic` / `Bearer` headers
+- Secrets passed as `%s` arguments (`logger.info("token=%s", tok)`) — masking now runs
+  after the message is rendered. This also fixes a crash when masking was combined with `%s` args.
+- `extra=` and `bind()` context fields, in both text and JSON output
+- Exception tracebacks (`logger.exception`), `logger.catch()` local variables, stack info
+- Records from child loggers, async (`async_safe=True`) mode, and session recordings
+- Well-known token formats: AWS key IDs, `sk-...`, GitHub, Slack, JWT, PEM private keys
+
+### Added
+- `secrets=[...]` and `logger.add_secret(value)`: always redact exact known values
+  (e.g. broker API keys / access tokens), independent of context.
+- `secret_keys=[...]` and `secret_patterns=[...]` for custom key names / regexes.
+- `fast_logger.masking.SecretMaskingFilter` / `SecretMasker` for use with plain `logging`.
+- With `mask_secrets=True`, the global rich traceback hook no longer prints local variables.
+
 ## [1.0.0] - 2026-07-11
 
 ### Added
