@@ -467,13 +467,19 @@ class FastLogger:
 
     def stop(self) -> None:
         """
-        Gracefully shut down the async listener.
+        Gracefully shut down the async listener and close its handlers.
         """
         if (
             self._listener is not None
             and getattr(self._listener, "_thread", None) is not None
         ):
+            handlers = getattr(self._listener, "handlers", ())
             self._listener.stop()
+            for handler in handlers:
+                try:
+                    handler.close()
+                except Exception:
+                    pass
             self._listener = None
 
     def bind(self, **kwargs: Any) -> "FastLogger":

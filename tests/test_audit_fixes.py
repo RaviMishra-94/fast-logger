@@ -170,6 +170,28 @@ class TestAuditFixes(unittest.TestCase):
         )
         old_handler.close.assert_called_once()
 
+    def test_async_stop_closes_listener_handlers_without_resource_warning(self) -> None:
+        import gc
+        import warnings
+
+        folder = tempfile.mkdtemp()
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always", ResourceWarning)
+            with FastLogger(
+                "audit_async_close",
+                log_folder=folder,
+                base_path=folder,
+                console_output=False,
+                async_safe=True,
+            ) as logger:
+                logger.info("hello async")
+            gc.collect()
+
+        resource_warnings = [
+            w for w in caught if issubclass(w.category, ResourceWarning)
+        ]
+        self.assertEqual(resource_warnings, [])
+
 
 if __name__ == "__main__":
     unittest.main()
