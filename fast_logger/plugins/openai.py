@@ -18,9 +18,10 @@ _COST_TABLE: dict[str, dict[str, float]] = {
 
 def _estimate_cost(model: str, input_tokens: int, output_tokens: int) -> float:
     """Estimate USD cost given model and token counts."""
-    # Fuzzy match: strip date suffixes like -2024-09-01
+    # Fuzzy match longest prefix first so "gpt-4o-mini" / "o1-mini" don't
+    # match "gpt-4o" / "o1".
     key = model
-    for known in _COST_TABLE:
+    for known in sorted(_COST_TABLE, key=len, reverse=True):
         if model.startswith(known):
             key = known
             break

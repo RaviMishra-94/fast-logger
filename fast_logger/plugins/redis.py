@@ -18,7 +18,10 @@ def patch_redis(client: Any, logger: Any) -> None:
         original_execute = client.execute_command
 
         def patched_execute(*args: Any, **kwargs: Any) -> Any:
-            cmd = " ".join(str(a) for a in args)
+            if args and str(args[0]).upper() == "AUTH":
+                cmd = "AUTH ********"
+            else:
+                cmd = " ".join(str(a) for a in args)
             start = time.perf_counter()
             try:
                 result = original_execute(*args, **kwargs)

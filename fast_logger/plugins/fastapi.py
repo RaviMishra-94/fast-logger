@@ -69,6 +69,14 @@ def _make_middleware(logger: Any) -> Any:
         async def dispatch(self, request: Request, call_next: Any) -> Response:
             req_id = request.headers.get("X-Request-ID") or str(uuid.uuid4())[:8]
             start = time.perf_counter()
+            ctx_token = None
+            try:
+                from ..fastapi import request_id_ctx_var
+
+                ctx_token = request_id_ctx_var.set(req_id)
+            except ImportError:
+                pass
+
             logger.info(
                 f"[{req_id}] ← {request.method} {request.url.path}"
                 + (f"?{request.url.query}" if request.url.query else "")
@@ -95,5 +103,10 @@ def _make_middleware(logger: Any) -> Any:
                     f"EXCEPTION {type(exc).__name__}: {exc} ({elapsed:.1f}ms)"
                 )
                 raise
+            finally:
+                if ctx_token is not None:
+                    from ..fastapi import request_id_ctx_var
+
+                    request_id_ctx_var.reset(ctx_token)
 
     return FastLoggerMiddleware

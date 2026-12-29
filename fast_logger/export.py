@@ -132,23 +132,26 @@ def export_html(source_filepath: str, output_filepath: str) -> None:
     # Build entries
     entry_parts = []
     for r in records:
-        lvl = r.get("level", "INFO").upper()
-        color = _LEVEL_COLORS.get(lvl, "#64748b")
-        ts = r.get("timestamp", "")
-        msg = html_mod.escape(r.get("message", ""))
-        name = html_mod.escape(r.get("logger", ""))
+        lvl_raw = str(r.get("level", "INFO") or "INFO").upper()
+        color = _LEVEL_COLORS.get(lvl_raw, "#64748b")
+        lvl = html_mod.escape(lvl_raw)
+        ts = html_mod.escape(str(r.get("timestamp", "") or ""))
+        msg = html_mod.escape(str(r.get("message", "") or ""))
+        name = html_mod.escape(str(r.get("logger", "") or ""))
         extra = {
             k: v
             for k, v in r.items()
-            if k not in ("level", "message", "timestamp", "logger", "exception")
+            if k
+            not in ("level", "message", "timestamp", "logger", "exception", "exc_info")
         }
         extra_html = ""
         if extra:
             extra_json = html_mod.escape(json.dumps(extra, indent=2, default=str))
             extra_html = f'<div class="extra">{extra_json}</div>'
+        exc_val = r.get("exception") or r.get("exc_info")
         exc_html = ""
-        if r.get("exception"):
-            exc_html = f'<div class="extra" style="color:#ef4444">{html_mod.escape(str(r["exception"]))}</div>'
+        if exc_val:
+            exc_html = f'<div class="extra" style="color:#ef4444">{html_mod.escape(str(exc_val))}</div>'
 
         entry_parts.append(
             f'<div class="log-entry" style="border-left-color:{color}">'
@@ -189,9 +192,9 @@ def export_markdown(source_filepath: str, output_filepath: str) -> None:
     ]
 
     for r in records:
-        ts = r.get("timestamp", "")
-        lvl = r.get("level", "INFO").upper()
-        msg = r.get("message", "").replace("|", "\\|").replace("\n", " ")
+        ts = str(r.get("timestamp", "") or "")
+        lvl = str(r.get("level", "INFO") or "INFO").upper()
+        msg = str(r.get("message", "") or "").replace("|", "\\|").replace("\n", " ")
         lines.append(f"| `{ts}` | **{lvl}** | {msg} |")
 
     with open(output_filepath, "w", encoding="utf-8") as f:

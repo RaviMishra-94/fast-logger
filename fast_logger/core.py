@@ -242,9 +242,8 @@ class FastLogger:
             self._setup_logger()
 
         # If Rich is available and we're writing to a TTY console in color mode,
-        # enable pretty printing and traceback handling globally.
+        # enable pretty printing globally (traceback hook already respects pretty_exceptions).
         if RICH_AVAILABLE and self.color_output and not _existing_logger:
-            install_rich_traceback(show_locals=False)
             rich.pretty.install()
 
     @classmethod
@@ -331,6 +330,11 @@ class FastLogger:
 
     def _setup_logger(self) -> None:
         self._logger = logging.getLogger(self.name)
+        for existing_handler in list(self._logger.handlers):
+            try:
+                existing_handler.close()
+            except Exception:
+                pass
         self._logger.handlers.clear()
         self._logger.setLevel(self.level)
         self._logger.propagate = False
@@ -425,10 +429,17 @@ class FastLogger:
             # If not using JSON format, we append bound context below the message
             if not self.json_format and extra:
                 context_str = "\n".join(f"  {k}={v}" for k, v in extra.items())
+                if args:
+                    # Escape '%' so stdlib logging's `msg % args` doesn't choke
+                    # on percent signs inside extra/bound values.
+                    context_str = context_str.replace("%", "%%")
                 if message.strip():
                     message = f"{message}\n\n{context_str}\n"
                 else:
                     message = f"{context_str}\n"
+
+        # Point filename/lineno/funcName at the caller instead of core.py:_log.
+        kwargs.setdefault("stacklevel", 3)
 
         # Secret masking happens in SecretMaskingFilter, *after* ``args`` are
         # merged into the message and covering tracebacks and extras.
@@ -930,7 +941,9 @@ class FastLogger:
         try:
             import requests
 
-            if hasattr(requests.Session, "_fast_logger_patched"):
+            if hasattr(requests.Session, "_fast_logger_patched") or hasattr(
+                requests.Session, "_fast_logger_plugin_patched"
+            ):
                 return
 
             original_request = requests.Session.request

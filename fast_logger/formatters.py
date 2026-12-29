@@ -30,8 +30,8 @@ def format_json(data: dict[str, Any]) -> Any:
     """
     if RICH_AVAILABLE:
         # rich.json.JSON requires a string
-        return JSON(json.dumps(data))
-    return json.dumps(data, indent=2)
+        return JSON(json.dumps(data, default=str))
+    return json.dumps(data, indent=2, default=str)
 
 
 def format_http(req_resp: Any) -> Any:

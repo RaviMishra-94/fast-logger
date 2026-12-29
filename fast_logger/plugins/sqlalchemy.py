@@ -7,6 +7,9 @@ def patch(logger: Any) -> None:
         from sqlalchemy import event  # type: ignore
         from sqlalchemy.engine import Engine  # type: ignore
 
+        if getattr(Engine, "_fast_logger_plugin_patched", False):
+            return
+
         @event.listens_for(Engine, "before_cursor_execute")
         def before_cursor_execute(
             conn: Any,
@@ -35,6 +38,15 @@ def patch(logger: Any) -> None:
             elapsed = (time.perf_counter() - start_time) * 1000
             logger.debug(f"Query executed in {elapsed:.2f}ms")
 
+        @event.listens_for(Engine, "handle_error")
+        def handle_error(exception_context: Any) -> None:
+            conn = getattr(exception_context, "connection", None)
+            if conn is not None:
+                times = conn.info.get("query_start_time", [])
+                if times:
+                    times.pop(-1)
+
+        setattr(Engine, "_fast_logger_plugin_patched", True)
         logger.info(
             "Plugin 'sqlalchemy' active: Attached to sqlalchemy.engine.Engine events"
         )

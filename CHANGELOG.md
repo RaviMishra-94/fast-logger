@@ -2,6 +2,20 @@
 
 All notable changes to this project will be documented in this file.
 
+## [1.0.2] - 2026-12-29
+
+### Fixed
+- **Caller location (`stacklevel`)**: Log records now report the actual caller's `filename`, `lineno`, `funcName`, and `module` instead of `core.py:_log`.
+- **`%` formatting with `extra`/`bind()`**: Escaped `%` in appended context values when positional `%s` args are passed so `logging` no longer crashes with `ValueError`/`TypeError`.
+- **OpenAI plugin cost estimation**: Matched `_COST_TABLE` by longest prefix first so `gpt-4o-mini` and `o1-mini` use their own pricing instead of `gpt-4o` / `o1`.
+- **Redis plugin `AUTH` redaction**: Redacted `AUTH` command credentials (`Redis AUTH ********`) so Redis passwords never leak into logs.
+- **FastAPI plugin correlation IDs**: `FastLoggerMiddleware` now sets and resets `request_id_ctx_var` so `correlation_id` is automatically attached to logs during requests.
+- **SQLAlchemy plugin**: Made `patch()` idempotent and added `handle_error` cleanup so failed queries don't leak `query_start_time` entries on pooled connections.
+- **Requests plugin**: Logged exceptions before re-raising and shared the patch sentinel with `logger.patch_requests()` to prevent double-patching.
+- **HTML & Markdown export**: Rendered `exc_info` (from `JsonFormatter`) in HTML reports, HTML-escaped `timestamp` and `level` to prevent XSS, and handled `None`/non-string messages safely.
+- **`format_json`**: Passed `default=str` to `json.dumps` so `datetime`, `Path`, `UUID`, etc. don't raise `TypeError`.
+- **Resource & config hygiene**: Closed old handlers before clearing on logger re-init, respected `pretty_exceptions=False` when `color_output=True`, and validated `speed_multiplier > 0` in `replay_logs`.
+
 ## [1.0.1] - 2026-12-29
 
 ### Fixed — secret masking (security)

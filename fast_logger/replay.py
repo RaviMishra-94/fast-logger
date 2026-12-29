@@ -12,6 +12,8 @@ from pathlib import Path
 
 def replay_logs(log_path: str, speed_multiplier: float = 1.0) -> None:
     """Reads a fast-logger JSON file and replays it to stdout mimicking original delays."""
+    if speed_multiplier <= 0:
+        raise ValueError("speed_multiplier must be greater than 0")
     path = Path(log_path)
     if not path.exists():
         print(f"Error: Log file {path} not found.")
