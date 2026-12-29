@@ -2,7 +2,7 @@
 
 All notable changes to this project will be documented in this file.
 
-## [Unreleased]
+## [1.0.3] - 2026-12-29
 
 ### Fixed
 - **Masking no longer stops the program**: a named tuple, a container that holds itself, or an object whose `__str__` fails, in `extra=`/`bind()` or as an argument, raised out of `logger.info()` when `mask_secrets=True`.
