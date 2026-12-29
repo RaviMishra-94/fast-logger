@@ -213,9 +213,9 @@ def cmd_tail(args: argparse.Namespace) -> None:
                     ts = record.get("timestamp", "")[:19]
                     msg = record.get("message", "")
                     color = level_colors.get(lvl, "")
-                    print(f"{color}[{ts}] {lvl:<8}{reset} {msg}")
+                    print(f"{color}[{ts}] {lvl:<8}{reset} {msg}", flush=True)
                 except json.JSONDecodeError:
-                    print(line)
+                    print(line, flush=True)
     except KeyboardInterrupt:
         sys.exit(0)
 

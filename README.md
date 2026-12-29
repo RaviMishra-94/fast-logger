@@ -496,6 +496,7 @@ Generate a starter config with `fastlogger init`.
 | `secrets` | `list` | `None` | Exact secret values to always redact |
 | `secret_keys` | `list` | `None` | Extra sensitive key names |
 | `secret_patterns` | `list` | `None` | Extra regexes to redact |
+| `safe_keys` | `list` | `None` | Key names that end like a secret and hold none, e.g. `["token"]` for instrument numbers |
 | `compress_backups` | `bool` | `False` | Gzip rotated log files |
 | `theme` | `str` | `"default"` | Color theme name |
 | `pretty_exceptions` | `bool` | `True` | Rich traceback formatting |

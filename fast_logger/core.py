@@ -179,6 +179,7 @@ class FastLogger:
         compress_backups: bool = False,
         pretty_exceptions: bool = True,
         theme: str = "default",
+        safe_keys: Optional[Iterable[str]] = None,
         # Internal params for context binding
         _existing_logger: Optional[logging.Logger] = None,
         _bound_kwargs: Optional[dict[str, Any]] = None,
@@ -237,6 +238,7 @@ class FastLogger:
                         secrets=secrets,
                         secret_keys=secret_keys,
                         secret_patterns=secret_patterns,
+                        safe_keys=safe_keys,
                     )
                 )
             self._setup_logger()
@@ -465,13 +467,19 @@ class FastLogger:
 
     def stop(self) -> None:
         """
-        Gracefully shut down the async listener.
+        Gracefully shut down the async listener and close its handlers.
         """
         if (
             self._listener is not None
             and getattr(self._listener, "_thread", None) is not None
         ):
+            handlers = getattr(self._listener, "handlers", ())
             self._listener.stop()
+            for handler in handlers:
+                try:
+                    handler.close()
+                except Exception:
+                    pass
             self._listener = None
 
     def bind(self, **kwargs: Any) -> "FastLogger":
@@ -1045,12 +1053,17 @@ class FastLogger:
         try:
             from opentelemetry import trace as otel_trace  # type: ignore
 
-            tracer = otel_trace.get_tracer(self.name)
-            with tracer.start_as_current_span(span_name) as span_obj:
-                yield span_obj
+            tracer: Any = otel_trace.get_tracer(self.name)
         except ImportError:
-            # Fallback if opentelemetry is not installed
+            tracer = None
+
+        # Outside the ``try``: an ImportError raised by the caller's own block
+        # must not be taken for a missing opentelemetry.
+        if tracer is None:
             yield None
+            return
+        with tracer.start_as_current_span(span_name) as span_obj:
+            yield span_obj
 
     @contextmanager
     def timeline(self, title: str) -> Generator[None, None, None]:
