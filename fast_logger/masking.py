@@ -22,10 +22,13 @@ Three layers of protection are applied, in order:
    tokens, JWTs, PEM private keys, credentials embedded in URLs.
 """
 
+import json
 import logging
 import re
 import threading
+import warnings
 from typing import Any, Iterable, Optional, Pattern
+from urllib.parse import quote, quote_plus
 
 MASK = "********"
 
@@ -43,6 +46,14 @@ _SENSITIVE_WORDS = (
     r"otp[_-]?secret|signature|cookie"
 )
 
+# Keys that end in a sensitive word and are none: brokers' public numbers of an
+# instrument (Angel One ``symboltoken``, Kite ``instrument_token``).
+_SAFE_KEYS = frozenset(
+    f"{word}{joint}token"
+    for word in ("symbol", "instrument", "exchange")
+    for joint in ("", "_", "-")
+)
+
 _KEY_ALT = rf"[\w-]*?(?:{_SENSITIVE_WORDS})|auth"
 
 _SENSITIVE_KEY_RE = re.compile(
@@ -54,11 +65,19 @@ _SENSITIVE_KEY_RE = re.compile(
 #   group5: unquoted value
 _KV_RE = re.compile(
     rf"(?i)(?<![\w-])({_KEY_ALT})"
-    r"(['\"]?\s*[:=]\s*)"
-    r"(?:(['\"])(.*?)(?<!\\)\3|"
+    # the quotes may be escaped (JSON inside JSON), "=" may be "%3D", and the
+    # value may be bytes: b'...'
+    r"(\\*['\"]?\s*(?:[:=]|%3[AD])\s*(?:b(?=['\"]))?)"
+    r"(?:(\\*['\"])(.*?)(?<!\\)\3|"
     # an unquoted value must not itself be another ``key=`` (nested pairs)
     rf"(?!(?:{_KEY_ALT})['\"]?\s*[:=])"
     r"([^\s,;&'\"<>{}\[\]()]+))"
+)
+
+# A header as a pair, as HTTP libraries show them: ('X-Api-Key', '...')
+_PAIR_RE = re.compile(
+    rf"(?i)((?<=\()b?['\"](?:{_KEY_ALT}|(?:proxy-)?authorization))"
+    r"(['\"]\s*,\s*b?)(['\"])(.*?)(?<!\\)\3"
 )
 
 # Authorization headers: mask the credential, keep the scheme.
@@ -72,7 +91,7 @@ _PREFIXED_PATTERNS: list[Pattern[str]] = [
     # Bearer tokens anywhere in text
     re.compile(r"(?i)\b(bearer\s+)([A-Za-z0-9_\-.=+/~]+)"),
     # Passwords in URLs (scheme://user:password@host)
-    re.compile(r"(://[^:/\s@]+:)([^@\s/]+)(?=@)"),
+    re.compile(r"(://[^:/\s@]*:)([^@\s/]+)(?=@)"),
 ]
 
 _TOKEN_PATTERNS: list[Pattern[str]] = [
@@ -101,6 +120,33 @@ def _kv_replacer(match: "re.Match[str]") -> str:
     return f"{key}{sep}{MASK}"
 
 
+def _writings(secret: str) -> set[str]:
+    """``secret`` as it stands in addresses, form bodies and JSON as well."""
+    in_json = json.dumps(secret)[1:-1]
+    return {
+        secret,
+        quote(secret, safe=""),
+        quote(secret),
+        quote_plus(secret),
+        in_json,
+        in_json.replace("/", "\\/"),
+        json.dumps(secret, ensure_ascii=False)[1:-1],
+    }
+
+
+def _exactly(writing: str) -> str:
+    """A pattern for ``writing``; ``%2F`` and ``%2f`` are the same there."""
+    return re.sub(r"%([0-9A-F]{2})", r"%(?i:\1)", re.escape(writing))
+
+
+def _shown(value: Any) -> str:
+    """``str(value)``, or the name of its type when it cannot be shown."""
+    try:
+        return str(value)
+    except Exception:
+        return f"<{type(value).__name__}>"
+
+
 def _auth_replacer(match: "re.Match[str]") -> str:
     return f"{match.group(1)}{match.group(2) or ''}{MASK}"
 
@@ -114,6 +160,8 @@ class SecretMasker:
             case-insensitive), e.g. ``["client_code", "pin"]``.
         secret_patterns: Extra regular expressions; the whole match is
             redacted.
+        safe_keys: Key names that hold no secret although they end like one,
+            e.g. ``["token"]`` where it is the number of an instrument.
     """
 
     def __init__(
@@ -121,8 +169,10 @@ class SecretMasker:
         secrets: Optional[Iterable[Any]] = None,
         secret_keys: Optional[Iterable[str]] = None,
         secret_patterns: Optional[Iterable[str]] = None,
+        safe_keys: Optional[Iterable[str]] = None,
     ) -> None:
         self._lock = threading.Lock()
+        self._safe_keys = _SAFE_KEYS | {k.lower() for k in safe_keys or ()}
         self._values: set[str] = set()
         self._values_re: Optional[Pattern[str]] = None
         self._extra_keys: set[str] = set()
@@ -143,12 +193,20 @@ class SecretMasker:
             for value in values:
                 if value is None:
                     continue
+                if isinstance(value, (bytes, bytearray)):
+                    value = bytes(value).decode("utf-8", "replace")
                 text = str(value)
                 if len(text) >= MIN_SECRET_LENGTH:
-                    self._values.add(text)
+                    self._values |= _writings(text)
+                elif text:
+                    warnings.warn(
+                        f"a secret of fewer than {MIN_SECRET_LENGTH} characters "
+                        "is not masked: name its key in secret_keys instead",
+                        stacklevel=3,
+                    )
             if self._values:
                 ordered = sorted(self._values, key=len, reverse=True)
-                self._values_re = re.compile("|".join(map(re.escape, ordered)))
+                self._values_re = re.compile("|".join(map(_exactly, ordered)))
 
     def add_secret_keys(self, *keys: str) -> None:
         """Register extra sensitive key names (matched case-insensitively)."""
@@ -170,7 +228,14 @@ class SecretMasker:
         key_str = str(key).strip()
         if key_str.lower() in self._extra_keys:
             return True
+        if key_str.lower() in self._safe_keys:
+            return False
         return bool(_SENSITIVE_KEY_RE.match(key_str))
+
+    def _replace_unless_safe(self, match: "re.Match[str]") -> str:
+        if match.group(1).lower() in self._safe_keys:
+            return match.group(0)
+        return _kv_replacer(match)
 
     def mask_text(self, text: Any) -> str:  # noqa: C901
         """Return ``text`` with all detected secrets replaced by ``********``."""
@@ -187,7 +252,8 @@ class SecretMasker:
         s = _AUTH_HEADER_RE.sub(_auth_replacer, s)
         for pattern in _PREFIXED_PATTERNS:
             s = pattern.sub(lambda m: f"{m.group(1)}{MASK}", s)
-        s = _KV_RE.sub(_kv_replacer, s)
+        s = _PAIR_RE.sub(_kv_replacer, s)
+        s = _KV_RE.sub(self._replace_unless_safe, s)
         extra_kv_re = self._extra_kv_re
         if extra_kv_re is not None:
             s = extra_kv_re.sub(_kv_replacer, s)
@@ -200,32 +266,58 @@ class SecretMasker:
 
     def mask_value(self, key: Any, value: Any) -> Any:
         """Mask a single value, using its key name as a hint."""
+        return self._mask_value(key, value, ())
+
+    def mask_data(self, value: Any) -> Any:
+        """Recursively mask secrets in dicts, lists, tuples and strings."""
+        return self._mask_data(value, ())
+
+    def mask_mapping(self, data: dict[Any, Any]) -> dict[Any, Any]:
+        return {k: self._mask_value(k, v, (id(data),)) for k, v in data.items()}
+
+    def _mask_value(self, key: Any, value: Any, inside: "tuple[int, ...]") -> Any:
         if key is not None and self.is_sensitive_key(key):
             if value is None or isinstance(value, bool):
                 return value
             return MASK
-        return self.mask_data(value)
+        return self._mask_data(value, inside)
 
-    def mask_data(self, value: Any) -> Any:
-        """Recursively mask secrets in dicts, lists, tuples and strings."""
+    def _mask_data(self, value: Any, inside: "tuple[int, ...]") -> Any:
+        """``inside``: the ids of the containers around ``value``."""
+        if isinstance(value, (dict, list, tuple, set, frozenset)):
+            if id(value) in inside:
+                return "<holds itself>"
+            inside = (*inside, id(value))
         if isinstance(value, dict):
-            return self.mask_mapping(value)
+            return {k: self._mask_value(k, v, inside) for k, v in value.items()}
         if isinstance(value, (list, tuple, set, frozenset)):
-            masked = [self.mask_data(v) for v in value]
-            return masked if isinstance(value, list) else type(value)(masked)
+            masked = [self._mask_data(v, inside) for v in value]
+            if isinstance(value, tuple):
+                # a named tuple takes its fields one by one, not as a list
+                make = getattr(type(value), "_make", tuple)
+                return make(masked)
+            if isinstance(value, (set, frozenset)):
+                return (
+                    frozenset(masked) if isinstance(value, frozenset) else set(masked)
+                )
+            return masked
         if isinstance(value, str):
             return self.mask_text(value)
         if isinstance(value, (bytes, bytearray)):
             return self.mask_text(bytes(value).decode("utf-8", "replace"))
         if value is None or isinstance(value, (bool, int, float)):
+            # a number may be a registered secret (a PIN, a client number)
+            values_re = self._values_re
+            if values_re is not None and values_re.fullmatch(str(value)):
+                return MASK
             return value
         # Arbitrary objects: mask their string form only if it leaks something.
-        text = str(value)
+        try:
+            text = str(value)
+        except Exception:
+            return f"<{type(value).__name__}>"
         masked_text = self.mask_text(text)
         return masked_text if masked_text != text else value
-
-    def mask_mapping(self, data: dict[Any, Any]) -> dict[Any, Any]:
-        return {k: self.mask_value(k, v) for k, v in data.items()}
 
 
 # ---------------------------------------------------------------------------
@@ -249,6 +341,9 @@ class SecretMaskingFilter(logging.Filter):
     into ``exc_text`` (``exc_info`` is cleared so no formatter can re-render the
     raw exception). Non-standard record attributes (``extra=`` fields) are
     masked by key name and value.
+
+    It never raises: ``logging`` catches what goes wrong in a handler, but an
+    exception in a filter would come out of ``logger.info()`` into the program.
     """
 
     def __init__(self, masker: Optional[SecretMasker] = None) -> None:
@@ -259,12 +354,31 @@ class SecretMaskingFilter(logging.Filter):
     def filter(self, record: logging.LogRecord) -> bool:
         if getattr(record, _MASKED_FLAG, False):
             return True
+        try:
+            self._mask_record(record)
+        except Exception as exc:
+            self._empty(record, exc)
+        setattr(record, _MASKED_FLAG, True)
+        return True
+
+    @staticmethod
+    def _empty(record: logging.LogRecord, exc: Exception) -> None:
+        """Keep the record, and nothing in it that was not masked."""
+        record.msg = f"[a log record could not be masked: {type(exc).__name__}]"
+        record.args = record.exc_info = record.exc_text = record.stack_info = None
+        for key in list(record.__dict__):
+            if key not in _STANDARD_RECORD_ATTRS:
+                record.__dict__[key] = MASK
+
+    def _mask_record(self, record: logging.LogRecord) -> None:
         mask = self.masker.mask_text
 
         try:
             message = record.getMessage()
-        except Exception:
-            message = f"{record.msg} {record.args!r}"
+        except Exception as exc:
+            # Only the message as the code has it: its values may be secrets,
+            # and nothing but their place in the message would say so.
+            message = f"{_shown(record.msg)} [bad log call: {type(exc).__name__}]"
         record.msg = mask(message)
         record.args = None
 
@@ -283,9 +397,6 @@ class SecretMaskingFilter(logging.Filter):
         for key in list(record.__dict__):
             if key not in _STANDARD_RECORD_ATTRS:
                 record.__dict__[key] = self.masker.mask_value(key, record.__dict__[key])
-
-        setattr(record, _MASKED_FLAG, True)
-        return True
 
 
 def get_masking_filter(logger: logging.Logger) -> Optional[SecretMaskingFilter]:

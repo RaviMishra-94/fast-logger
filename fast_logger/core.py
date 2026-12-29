@@ -179,6 +179,7 @@ class FastLogger:
         compress_backups: bool = False,
         pretty_exceptions: bool = True,
         theme: str = "default",
+        safe_keys: Optional[Iterable[str]] = None,
         # Internal params for context binding
         _existing_logger: Optional[logging.Logger] = None,
         _bound_kwargs: Optional[dict[str, Any]] = None,
@@ -237,6 +238,7 @@ class FastLogger:
                         secrets=secrets,
                         secret_keys=secret_keys,
                         secret_patterns=secret_patterns,
+                        safe_keys=safe_keys,
                     )
                 )
             self._setup_logger()

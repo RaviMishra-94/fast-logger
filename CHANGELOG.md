@@ -2,6 +2,18 @@
 
 All notable changes to this project will be documented in this file.
 
+## [Unreleased]
+
+### Fixed
+- **Masking no longer stops the program**: a named tuple, a container that holds itself, or an object whose `__str__` fails, in `extra=`/`bind()` or as an argument, raised out of `logger.info()` when `mask_secrets=True`.
+- **A log call with the wrong placeholders shows no values**: `logger.info("token=%d", tok)` wrote the token as it was. The message is kept as the code has it, with the kind of error.
+- **Exact secrets in every writing**: values given by `secrets=`/`add_secret()` are also found in addresses (`%2B`), form bodies and JSON, may be `bytes`, and a value too short to be masked gives a warning.
+- **More forms**: JSON inside JSON, `b'...'` values, lists of header pairs, `key%3Dvalue`, `redis://:password@host`.
+- Brokers' numbers of instruments (`symboltoken`, `instrument_token`, `exchange_token`) stay readable.
+
+### Added
+- `safe_keys=[...]`: key names that end like a secret and hold none.
+
 ## [1.0.2] - 2026-12-29
 
 ### Fixed
