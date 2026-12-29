@@ -1,6 +1,9 @@
-import unittest
 import io
+import sys
 import time
+import unittest
+from unittest import mock
+
 from fast_logger import FastLogger
 
 
@@ -39,10 +42,31 @@ class TestTier3Final(unittest.TestCase):
         # Might error if requests isn't installed
         self.assertTrue(len(output) > 0)
 
-    def test_span(self) -> None:
-        # Verify it yields safely without OpenTelemetry
-        with self.logger.span("test_span") as span:
-            self.assertIsNone(span)
+    def test_span_without_opentelemetry(self) -> None:
+        # None in sys.modules makes the import fail, installed or not
+        with mock.patch.dict(sys.modules, {"opentelemetry": None}):
+            with self.logger.span("test_span") as span:
+                self.assertIsNone(span)
+
+    def test_span_with_opentelemetry(self) -> None:
+        telemetry = mock.MagicMock()
+        tracer = telemetry.trace.get_tracer.return_value
+        started = tracer.start_as_current_span.return_value
+        started.__exit__.return_value = False
+        with mock.patch.dict(sys.modules, {"opentelemetry": telemetry}):
+            with self.logger.span("test_span") as span:
+                self.assertIs(span, started.__enter__.return_value)
+        tracer.start_as_current_span.assert_called_once_with("test_span")
+
+    def test_an_import_error_inside_a_span_comes_out_as_it_is(self) -> None:
+        telemetry = mock.MagicMock()
+        tracer = telemetry.trace.get_tracer.return_value
+        tracer.start_as_current_span.return_value.__exit__.return_value = False
+        for module in (telemetry, None):
+            with mock.patch.dict(sys.modules, {"opentelemetry": module}):
+                with self.assertRaisesRegex(ImportError, "no such thing"):
+                    with self.logger.span("test_span"):
+                        raise ImportError("no such thing")
 
 
 if __name__ == "__main__":

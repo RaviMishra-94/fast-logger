@@ -9,6 +9,9 @@ All notable changes to this project will be documented in this file.
 - **A log call with the wrong placeholders shows no values**: `logger.info("token=%d", tok)` wrote the token as it was. The message is kept as the code has it, with the kind of error.
 - **Exact secrets in every writing**: values given by `secrets=`/`add_secret()` are also found in addresses (`%2B`), form bodies and JSON, may be `bytes`, and a value too short to be masked gives a warning.
 - **More forms**: JSON inside JSON, `b'...'` values, lists of header pairs, `key%3Dvalue`, `redis://:password@host`.
+- **`span()`**: an `ImportError` raised inside the block came out as `RuntimeError: generator didn't stop after throw()`.
+- **`stop()`** closes the handlers of the async listener, so no file is left open.
+- **`fastlogger tail`** prints each line at once, also into a pipe.
 - Brokers' numbers of instruments (`symboltoken`, `instrument_token`, `exchange_token`) stay readable.
 
 ### Added

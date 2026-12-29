@@ -1053,12 +1053,17 @@ class FastLogger:
         try:
             from opentelemetry import trace as otel_trace  # type: ignore
 
-            tracer = otel_trace.get_tracer(self.name)
-            with tracer.start_as_current_span(span_name) as span_obj:
-                yield span_obj
+            tracer: Any = otel_trace.get_tracer(self.name)
         except ImportError:
-            # Fallback if opentelemetry is not installed
+            tracer = None
+
+        # Outside the ``try``: an ImportError raised by the caller's own block
+        # must not be taken for a missing opentelemetry.
+        if tracer is None:
             yield None
+            return
+        with tracer.start_as_current_span(span_name) as span_obj:
+            yield span_obj
 
     @contextmanager
     def timeline(self, title: str) -> Generator[None, None, None]:
